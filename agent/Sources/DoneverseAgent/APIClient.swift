@@ -41,8 +41,12 @@ final class APIClient {
         buffer.append(session)
     }
 
+    /// Always sends a request on every flush interval, even with an empty
+    /// `events` array — this IS the heartbeat. Sessions only close (and get
+    /// enqueued) when the foreground app or idle-state changes, so a user
+    /// sitting in one app for the whole interval would otherwise never send
+    /// anything, and the backend would never update `last_seen` for them.
     func flush() {
-        guard !buffer.isEmpty else { return }
         let batch = buffer
         buffer = []
 
