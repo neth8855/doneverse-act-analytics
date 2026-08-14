@@ -130,11 +130,62 @@ is actually built, in the order the brief requires.
 
 ### Desktop Agent (Swift, macOS)
 
-_(to be filled in as the agent is built)_
+Built as a Swift Package Manager executable (no Xcode project needed — a
+menu-bar-only app doesn't need one), 5 files: `Package.swift`, `Models.swift`,
+`ActivityMonitor.swift`, `APIClient.swift`, `main.swift`.
+
+Claude wrote the full implementation in one pass per file, matching exactly
+what the spec locked down: `NSStatusItem` menu bar UI, 5s sampling loop with
+session-aggregation (collapsing consecutive identical samples instead of
+sending one row per tick — this wasn't explicitly asked for, Claude added it
+because otherwise a 5s poll rate over a workday would flood the backend with
+near-duplicate rows), Accessibility-API window titles that degrade to `nil`
+without permission instead of blocking, static app categorizer, and a
+buffered batch client that re-queues a batch on send failure instead of
+dropping it silently.
+
+One thing worth noting: Claude used `CGEventType(rawValue: ~0)!` for
+"any input event" in the idle-detection call — there's no dedicated case in
+Swift's `CGEventType` enum for `kCGAnyInputEventType`, so it force-unwraps a
+raw value. This is a real, documented idiom for this API, not a fabrication,
+but it's exactly the kind of thing worth double-checking against Apple's
+docs if this were going to production rather than a demo.
+
+`swift build` succeeded on the first attempt — no compile errors to fix.
+Committed as `feat(agent): Swift menu-bar activity monitor`.
 
 ### Backend API (Node.js + TypeScript)
 
-_(to be filled in as the backend is built)_
+6 files: `package.json`, `tsconfig.json`, `src/schema.sql`, `src/db.ts`,
+`src/server.ts` (all 5 endpoints + middleware in one file, deliberately —
+each route is 10-30 lines and splitting them into separate files felt like
+premature structure for this size), `test/server.test.ts`.
+
+**Bug Claude introduced and I watched it catch and fix itself:** the API key
+was first written as a module-level constant (`const API_KEY = process.env
+.DONEVERSE_API_KEY ?? "dev-local-key"`) evaluated once at import time. The
+test file sets `process.env.DONEVERSE_API_KEY = "test-key"` — but because ES
+module imports are hoisted, `server.ts`'s top-level code (including that
+`API_KEY` assignment) ran *before* the test file's own top-level statements,
+so the test's env var never took effect and 4 of 8 tests failed with 401s
+instead of the expected success codes. Claude diagnosed this correctly from
+the vitest output on the first try (recognized the ESM import-hoisting
+mechanism, not just "add a retry" or some other non-fix) and changed the key
+lookup to a function (`currentApiKey()`) called at request time instead of
+import time — which is also just better practice generally (env var changes
+without a process restart). This is exactly the kind of bug that's easy to
+miss reading the code casually but obvious once the tests fail — I let
+Claude run the test suite itself rather than asking it to eyeball the code,
+which is why it caught this instead of shipping it.
+
+`npm run typecheck` and `npm test` both pass (8/8). Also did a manual
+end-to-end smoke test: booted the server with `tsx`, POSTed a real event via
+curl, confirmed it showed up correctly via `GET /api/devices` and
+`GET /api/overview` (activeMs, onlineDevices, topApps all correct), then
+killed the process and deleted the smoke-test SQLite file so the repo starts
+clean for the real demo run.
+
+Committed as `feat(backend): Express + SQLite ingest and query API`.
 
 ### Dashboard (React + TypeScript)
 
