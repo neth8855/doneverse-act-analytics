@@ -57,10 +57,12 @@ final class ActivityMonitor {
 
         let sameApp = prev.appBundleId == sample.appBundleId
         let sameIdleState = prev.isIdle == sample.isIdle
-        if sameApp && sameIdleState {
+        let sameCategory = prev.category == sample.category
+        if sameApp && sameIdleState && sameCategory {
             // Still the same session — just extend it. Keep the most recent
             // window title (it can change within the same app, e.g. tab
-            // switches) but that doesn't start a new session.
+            // switches) but that doesn't start a new session UNLESS it
+            // changed the category (see below).
             currentSample = sample
             return
         }
@@ -84,7 +86,7 @@ final class ActivityMonitor {
             appName: sample.appName,
             appBundleId: sample.appBundleId,
             windowTitle: sample.windowTitle,
-            category: Categorizer.category(forBundleId: sample.appBundleId),
+            category: sample.category,
             isIdle: sample.isIdle,
             startedAt: startedAt,
             endedAt: endedAt
@@ -99,10 +101,12 @@ final class ActivityMonitor {
         let bundleId = frontmost?.bundleIdentifier ?? "unknown"
         let idle = idleSeconds() >= idleThreshold
         let title = AXIsProcessTrusted() ? Self.focusedWindowTitle(for: frontmost) : nil
+        let category = Categorizer.category(forBundleId: bundleId, windowTitle: title)
         return ActivitySample(
             appName: appName,
             appBundleId: bundleId,
             windowTitle: title,
+            category: category,
             isIdle: idle,
             timestamp: now
         )
@@ -137,9 +141,20 @@ final class ActivityMonitor {
     }
 }
 
-/// Static bundle-id -> category lookup. Deliberately simple (spec: one
-/// capped "lightweight extra", not a configurable rules engine) — covers the
-/// common cases a reviewer running this locally will actually hit.
+/// Bundle-id (+ for browsers, window-title) -> category lookup. Deliberately
+/// simple (spec: one capped "lightweight extra", not a configurable rules
+/// engine) — covers the common cases a reviewer running this locally will
+/// actually hit.
+///
+/// Bundle ID alone can't tell a work tab from a YouTube tab — a browser is
+/// just "com.google.Chrome" either way. Browsers get their own path: instead
+/// of a flat category, the window title (the page title, when Accessibility
+/// permission is granted) is checked against a curated list of distracting
+/// sites. No permission / no matching title -> falls back to `.neutral`,
+/// same as before this existed. This is a known-imprecise heuristic (a
+/// title that happens to contain a keyword for an unrelated reason would
+/// still be flagged) — the accurate version of this is the Chrome extension
+/// this build deliberately doesn't include; see README's Known Limitations.
 enum Categorizer {
     private static let productive: Set<String> = [
         "com.microsoft.VSCode", "com.apple.dt.Xcode", "com.todesktop.230313mzl4w4u92",
@@ -148,16 +163,40 @@ enum Categorizer {
         "com.figma.Desktop", "notion.id"
     ]
     private static let neutral: Set<String> = [
-        "com.tinyspeck.slackmacgap", "com.apple.mail", "com.google.Chrome",
-        "com.apple.Safari", "us.zoom.xos", "com.microsoft.teams2", "com.apple.finder",
-        "com.apple.systempreferences"
+        "com.tinyspeck.slackmacgap", "com.apple.mail", "us.zoom.xos",
+        "com.microsoft.teams2", "com.apple.finder", "com.apple.systempreferences"
     ]
+    // Dedicated native apps whose whole purpose is the distracting thing —
+    // no title-sniffing needed, the bundle ID alone is enough signal.
     private static let distracting: Set<String> = [
-        "com.google.Chrome.app.youtube", "com.netflix.Netflix", "com.spotify.client",
-        "com.reddit.Reddit", "com.burbn.instagram"
+        "com.netflix.Netflix", "com.spotify.client", "com.reddit.Reddit",
+        "com.burbn.instagram", "tv.twitch.desktop", "com.zhiliaoapp.musically"
+    ]
+    // Browsers: the app itself is neutral, but the SITE open in it often
+    // isn't — see the title-matching path in category(forBundleId:windowTitle:).
+    private static let browsers: Set<String> = [
+        "com.google.Chrome", "com.apple.Safari", "org.mozilla.firefox",
+        "com.microsoft.edgemac", "com.brave.Browser", "com.operasoftware.Opera",
+        "company.thebrowser.Browser" // Arc
+    ]
+    // Case-insensitive substring match against the browser window's title
+    // (== page title for every major browser). Named-site-specific on
+    // purpose, not a general "looks entertainment-y" heuristic, to keep
+    // false positives low.
+    private static let distractingSiteKeywords: [String] = [
+        "youtube", "netflix", "reddit", "instagram", "tiktok", "twitch",
+        "twitter", "x.com", "facebook", "hulu", "disney+", "prime video",
+        "hbo max", "9gag", "pinterest", "buzzfeed"
     ]
 
-    static func category(forBundleId bundleId: String) -> AppCategory {
+    static func category(forBundleId bundleId: String, windowTitle: String?) -> AppCategory {
+        if browsers.contains(bundleId) {
+            if let title = windowTitle?.lowercased(),
+               distractingSiteKeywords.contains(where: { title.contains($0) }) {
+                return .distracting
+            }
+            return .neutral
+        }
         if productive.contains(bundleId) { return .productive }
         if distracting.contains(bundleId) { return .distracting }
         if neutral.contains(bundleId) { return .neutral }

@@ -253,6 +253,61 @@ Nothing was actually committed, but it's exactly the kind of mistake that
 would have put a stranger's real desktop activity data in a git history
 forever if that `git status` check had been skipped.
 
+## Post-submission enhancement 3: stricter distracting-app categorization
+
+Ask: make categorization strict for distracting apps, explicitly calling
+out browser-based YouTube/Netflix — i.e. the actual gap was that a browser
+(Chrome, Safari, etc.) always categorized as "neutral" by bundle ID alone,
+regardless of whether the open tab was documentation or YouTube.
+
+**Verified the matching logic before touching real code.** Rather than
+write the keyword-matching heuristic directly into `ActivityMonitor.swift`
+and hope, Claude wrote a throwaway scratch Swift script with the exact
+proposed logic and 13 test titles (realistic ones like "(3) 5 Best
+Productivity Tips - YouTube" and deliberately adversarial ones like plain
+work titles that shouldn't match), ran it with `swift <file>`, confirmed
+13/13 pass, then deleted the scratch file — it was never part of the repo.
+
+**Found and fixed a deeper issue than just "add YouTube to a list."** The
+existing session-aggregation logic only closed/split a session when the
+foreground *app* or *idle-state* changed — window title changes within the
+same app never did. That meant even after teaching the categorizer to
+recognize a YouTube tab by title, a long Chrome session that included a
+YouTube detour would still get merged into one session labeled by whichever
+title happened to be sampled last — the "distracting" time wouldn't be
+separately visible at all, just silently absorbed. Claude moved category
+computation from session-close time to sample time (added `category` to
+`ActivitySample` in `Models.swift`) and added "category changed" as a third
+session-split condition alongside app and idle-state. This means a Chrome
+session now correctly splits into separate entries when you switch from a
+work tab to YouTube and back, each with accurate duration and category —
+not just a correct label on one big blob.
+
+**What ships:** dedicated native distracting apps (Netflix, Spotify,
+Reddit, Instagram, Twitch, TikTok) still work by bundle ID alone, no title
+needed. Browsers (Chrome, Safari, Firefox, Edge, Brave, Opera, Arc) get
+title-keyword matching against a 16-site curated list. Also quietly fixed
+a bug in the process: the previous "distracting" set included
+`"com.google.Chrome.app.youtube"` as if that were a real bundle ID for a
+YouTube PWA — it wasn't a bundle ID that would ever actually match
+anything on a normal setup, so it was dead code masquerading as coverage.
+Removed it in favor of the real title-matching path.
+
+**Documented the honesty gap, not just the feature.** README now states
+plainly that this is a substring-match heuristic on visible text, not a
+URL/site classifier — a title that happens to contain "netflix" for an
+unrelated reason would still get flagged, and it silently falls back to
+"neutral" without Accessibility permission. The precise version of this
+(actual tab URL, not a guess from the title) is exactly what the Chrome
+extension would have given us — already logged as deliberately out of
+scope for this build.
+
+`swift build` clean. The user's own agent process was still running an
+older binary during this change (confirmed via `ps`, left untouched, not
+mine to kill) — they'll need to relaunch `.build/debug/DoneverseAgent` to
+pick up the new categorization logic, since a compiled Swift binary
+doesn't hot-reload the way the Node/Vite dev servers do.
+
 ## Wrap-up
 
 Final state: all 3 required components built, individually verified (Swift

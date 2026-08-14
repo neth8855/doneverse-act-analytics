@@ -151,9 +151,13 @@ need. `usePolling` in `dashboard/src/api.ts` is ~15 lines.
 
 - **Agent**: menu bar UI (Tracking/Paused, Pause/Resume/Open Dashboard/Quit),
   5s sampling, idle detection, session-aggregation (collapses consecutive
-  identical samples instead of one row per tick), static app categorization,
-  graceful Accessibility-permission degradation, buffered batched networking
-  with heartbeat, persisted device identity across restarts.
+  identical samples into one session, splitting on app change, idle-state
+  change, *or* category change — so a YouTube detour inside an otherwise
+  productive browsing session gets its own accurately-timed entry instead
+  of being absorbed into it), app categorization (bundle-id based for
+  native apps, window-title keyword matching for browsers), graceful
+  Accessibility-permission degradation, buffered batched networking with
+  heartbeat, persisted device identity across restarts.
 - **Backend**: full schema, all 5 endpoints from the spec, API-key auth on
   the write path, partial-batch validation (one malformed event doesn't drop
   the rest of the batch), 8 passing tests (`npm test` in `backend/`).
@@ -182,7 +186,19 @@ need. `usePolling` in `dashboard/src/api.ts` is ~15 lines.
 - **No deployment.** Everything runs locally. No hosted backend/dashboard.
 - **No real user auth/login system** for the dashboard.
 - **App categorization is a small hardcoded list**, not configurable or
-  comprehensive — apps not in the list show as "uncategorized."
+  comprehensive — apps not in the list show as "uncategorized." For
+  browsers specifically, the agent checks the window title (page title)
+  against a curated list of distracting sites (YouTube, Netflix, Reddit,
+  Instagram, TikTok, Twitch, Twitter/X, Facebook, Hulu, Disney+, Prime
+  Video, HBO Max, 9GAG, Pinterest, BuzzFeed) — this is a substring-match
+  heuristic on text, not a real site/URL classifier: a title that happens
+  to contain one of those words for an unrelated reason would still be
+  flagged "distracting", and any site not on the list reads as "neutral"
+  regardless of how distracting it actually is. It also depends on
+  Accessibility permission being granted (same as window titles generally)
+  — without it, all browser activity falls back to "neutral". The accurate
+  version of this is exactly what the Chrome extension (URL + active-tab
+  access) would have solved — deliberately out of scope for this build.
 - **Aggregation is computed on-read via SQL**, not pre-rolled-up. Fine at
   demo data volumes; would not scale to a real deployment with months of
   history per device.

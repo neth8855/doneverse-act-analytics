@@ -35,11 +35,15 @@ enum AppCategory: String {
 }
 
 /// A single 5s poll of system state, before session-aggregation collapses
-/// consecutive identical samples into an ActivitySession.
+/// consecutive identical samples into an ActivitySession. `category` is
+/// computed at sample time (not left for session-close time) so that a
+/// session boundary can be drawn on a category change too, not just an
+/// app/idle-state change — see ActivityMonitor.tick().
 struct ActivitySample {
     let appName: String
     let appBundleId: String
     let windowTitle: String?
+    let category: AppCategory
     let isIdle: Bool
     let timestamp: Date
 }
