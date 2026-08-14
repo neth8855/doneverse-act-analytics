@@ -4,6 +4,7 @@ autonomous-engineering-md-package/
 
 node_modules/
 dist/
+*.tsbuildinfo
 build/
 .DS_Store
 *.log

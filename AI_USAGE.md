@@ -189,4 +189,31 @@ Committed as `feat(backend): Express + SQLite ingest and query API`.
 
 ### Dashboard (React + TypeScript)
 
-_(to be filled in as the dashboard is built)_
+9 files: Vite/TS config, `index.html`, `src/main.tsx`, `src/api.ts` (fetch
+helpers + the `usePolling` hook + response types shared by both pages),
+`src/App.tsx`, `src/Overview.tsx`, `src/DeviceDetail.tsx`, `src/styles.css`.
+
+One decision Claude made without asking that I want to flag rather than just
+accept silently: it skipped react-router entirely and did page switching with
+a single `useState<string | null>` in `App.tsx` (device selected = detail
+view, null = overview). It explained why inline (a routing library is
+disproportionate for two screens) rather than silently doing the "impressive"
+thing. I agree it's the right call for this scope, but it's exactly the kind
+of unprompted architecture decision I'd want to catch on a bigger project.
+
+For the activity-over-time chart, the backend doesn't have a dedicated
+hourly-bucket endpoint — Claude fetches the raw `/api/activity` events for
+the device and buckets them into hour-of-day totals client-side in
+`DeviceDetail.tsx`. This wasn't in my original spec draft (which just said
+"activity-over-time chart" without specifying where the bucketing happens);
+Claude made the call to keep the backend as a single source of raw truth
+rather than adding a 6th endpoint, and I think that's a reasonable read of
+"you decide the aggregation approach" from the assignment brief, but it's
+worth knowing the bucketing logic lives in the frontend, not the API, if
+someone else picks this up later.
+
+`npm run build` (tsc -b + vite build) passed clean on the first attempt — no
+type errors. Manually smoke-tested: booted `vite`, confirmed the dev server
+returns HTTP 200.
+
+Committed as `feat(dashboard): React overview + device detail with polling`.
