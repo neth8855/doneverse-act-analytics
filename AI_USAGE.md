@@ -128,6 +128,19 @@ writing code.
 Entries below are appended as each component (agent → backend → dashboard)
 is actually built, in the order the brief requires.
 
+## Wrap-up
+
+Final state: all 3 required components built, individually verified (Swift
+build, backend typecheck+tests, dashboard typecheck+build), and verified
+together end-to-end with a real bug found and fixed in that last step (see
+"End-to-end verification" below). Chrome extension explicitly not built, per
+the locked scope decision, in favor of getting the required 3 components
+solid within the 1-day budget. README.md covers setup, architecture,
+rationale, what's done, limitations, and what I'd improve — all written
+honestly rather than polished to hide the rough edges (the false-positive
+redaction scan, the API-key module-load bug, the heartbeat bug are all still
+described here, not cleaned out of the record).
+
 ### Desktop Agent (Swift, macOS)
 
 Built as a Swift Package Manager executable (no Xcode project needed — a
@@ -186,6 +199,38 @@ killed the process and deleted the smoke-test SQLite file so the repo starts
 clean for the real demo run.
 
 Committed as `feat(backend): Express + SQLite ingest and query API`.
+
+### End-to-end verification (real agent + real backend, not mocked)
+
+After all three components built and passed their own checks in isolation,
+Claude ran the actual compiled Swift binary against the actual running
+Node backend — not a simulation. This caught a real bug the isolated
+builds/tests couldn't have: the agent only sends data when an activity
+*session* closes (app switch or idle-state flip), and the heartbeat was
+piggybacked exclusively on that same send path. Sitting in one app (VS
+Code, since that's what was frontmost during the test) for the whole 20s
+flush interval meant literally nothing went out — including the heartbeat —
+so the device would never show as "last seen" for a user who wasn't
+actively switching apps.
+
+Claude found this by adding temporary `FileHandle.standardError.write(...)`
+debug lines (not `print()`, because stdout is fully buffered when piped and
+a `timeout`-triggered SIGTERM would've dropped buffered output on the
+floor — it explained this reasoning rather than silently picking one), ran
+the instrumented binary directly against the live backend for 24s, watched
+`flush called, buffer count=0` fire with nothing to send, and correctly
+diagnosed that the heartbeat needed to be decoupled from session-closing
+instead of assuming the batch endpoint itself was broken. Fixed by removing
+the early-return guard so `flush()` always POSTs on its interval, sending an
+empty `events` array when nothing has closed — the backend already updates
+`last_seen` on any successful request regardless of event count. Verified
+the fix with another live run, then removed all the debug instrumentation
+before committing.
+
+This is the one thing in this build I'd call a real bug rather than a
+scoping/style choice — worth flagging because it's exactly the kind of
+issue that a "does it compile, do the unit tests pass" check would miss
+entirely; it only showed up from running the actual two processes together.
 
 ### Dashboard (React + TypeScript)
 
