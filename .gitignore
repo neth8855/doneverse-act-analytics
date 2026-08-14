@@ -1,0 +1,18 @@
+node_modules/
+dist/
+build/
+.DS_Store
+*.log
+.env
+.env.local
+
+# backend sqlite data
+backend/data/*.db
+backend/data/*.db-journal
+
+# Xcode
+agent/**/xcuserdata/
+agent/**/.build/
+agent/**/DerivedData/
+agent/**/*.xcodeproj/project.xcworkspace/xcuserdata/
+agent/**/*.xcodeproj/xcuserdata/
