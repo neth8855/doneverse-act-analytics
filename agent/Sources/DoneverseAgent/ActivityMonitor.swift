@@ -8,10 +8,17 @@ import ApplicationServices
 final class ActivityMonitor {
     private let sampleInterval: TimeInterval = 5.0
     private let idleThreshold: TimeInterval = 60.0
+    /// How stale a Chrome-extension-derived BrowserContext can be before
+    /// it's ignored in favor of the AX title fallback. Samples are 5s apart,
+    /// so this comfortably covers a couple of missed samples (e.g. the
+    /// extension's service worker was briefly asleep) without risking
+    /// showing a tab the user has long since navigated away from.
+    private let browserContextFreshnessWindow: TimeInterval = 12.0
 
     private var timer: Timer?
     private var currentSample: ActivitySample?
     private var currentSessionStart: Date?
+    private let browserContextStore: BrowserContextStore
 
     /// Called every time a session closes (app switched, idle-state flipped,
     /// or the monitor is stopping) with a fully-formed ActivitySession ready
@@ -19,6 +26,12 @@ final class ActivityMonitor {
     var onSessionClosed: ((ActivitySession) -> Void)?
 
     private(set) var isRunning = false
+
+    /// `browserContextStore` defaults to the process-wide singleton; tests
+    /// can inject their own to avoid touching the real one.
+    init(browserContextStore: BrowserContextStore = .shared) {
+        self.browserContextStore = browserContextStore
+    }
 
     func start() {
         guard !isRunning else { return }
@@ -58,11 +71,12 @@ final class ActivityMonitor {
         let sameApp = prev.appBundleId == sample.appBundleId
         let sameIdleState = prev.isIdle == sample.isIdle
         let sameCategory = prev.category == sample.category
-        if sameApp && sameIdleState && sameCategory {
+        let sameDomain = prev.domain == sample.domain
+        if sameApp && sameIdleState && sameCategory && sameDomain {
             // Still the same session — just extend it. Keep the most recent
-            // window title (it can change within the same app, e.g. tab
-            // switches) but that doesn't start a new session UNLESS it
-            // changed the category (see below).
+            // window title (it can change within the same app/domain, e.g.
+            // a YouTube video title updating) but that alone doesn't start a
+            // new session UNLESS it changed the category or domain (below).
             currentSample = sample
             return
         }
@@ -86,6 +100,7 @@ final class ActivityMonitor {
             appName: sample.appName,
             appBundleId: sample.appBundleId,
             windowTitle: sample.windowTitle,
+            domain: sample.domain,
             category: sample.category,
             isIdle: sample.isIdle,
             startedAt: startedAt,
@@ -100,12 +115,31 @@ final class ActivityMonitor {
         let appName = frontmost?.localizedName ?? "Unknown"
         let bundleId = frontmost?.bundleIdentifier ?? "unknown"
         let idle = idleSeconds() >= idleThreshold
-        let title = AXIsProcessTrusted() ? Self.focusedWindowTitle(for: frontmost) : nil
-        let category = Categorizer.category(forBundleId: bundleId, windowTitle: title)
+
+        var title = AXIsProcessTrusted() ? Self.focusedWindowTitle(for: frontmost) : nil
+        var domain: String?
+
+        // Extension-derived context beats the AX title heuristic when it's
+        // available, fresh, AND actually for the frontmost browser (the
+        // bundle-id check guards against using stale Chrome data while
+        // Safari — or a different Chrome window/profile — is frontmost; the
+        // bridge has no concept of "which window is focused" beyond what
+        // the extension itself last reported). Missing/stale/mismatched
+        // context is not an error — it just means we fall back to AX,
+        // exactly as if the extension had never been installed.
+        if Categorizer.browsers.contains(bundleId),
+           let context = browserContextStore.currentIfFresh(maxAge: browserContextFreshnessWindow),
+           context.browserBundleId == bundleId {
+            title = context.title
+            domain = context.domain
+        }
+
+        let category = Categorizer.category(forBundleId: bundleId, windowTitle: title, domain: domain)
         return ActivitySample(
             appName: appName,
             appBundleId: bundleId,
             windowTitle: title,
+            domain: domain,
             category: category,
             isIdle: idle,
             timestamp: now
@@ -141,56 +175,80 @@ final class ActivityMonitor {
     }
 }
 
-/// Bundle-id (+ for browsers, window-title) -> category lookup. Deliberately
-/// simple (spec: one capped "lightweight extra", not a configurable rules
-/// engine) — covers the common cases a reviewer running this locally will
-/// actually hit.
+/// Bundle-id (+ for browsers, domain/window-title) -> category lookup.
+/// Deliberately simple (spec: one capped "lightweight extra", not a
+/// configurable rules engine) — covers the common cases a reviewer running
+/// this locally will actually hit.
 ///
 /// Bundle ID alone can't tell a work tab from a YouTube tab — a browser is
-/// just "com.google.Chrome" either way. Browsers get their own path: instead
-/// of a flat category, the window title (the page title, when Accessibility
-/// permission is granted) is checked against a curated list of distracting
-/// sites. No permission / no matching title -> falls back to `.neutral`,
-/// same as before this existed. This is a known-imprecise heuristic (a
-/// title that happens to contain a keyword for an unrelated reason would
-/// still be flagged) — the accurate version of this is the Chrome extension
-/// this build deliberately doesn't include; see README's Known Limitations.
+/// just "com.google.Chrome" either way. Browsers get their own path, checked
+/// in this order:
+///   1. Domain (from the Chrome extension bridge, when connected and fresh)
+///      against a curated exact-or-subdomain list — precise, since it's
+///      matching the actual site, not incidental text.
+///   2. Window title (the page title, via Accessibility) against a curated
+///      keyword list — a substring heuristic, so less precise: a title that
+///      happens to contain a keyword for an unrelated reason would still be
+///      flagged. This is the fallback for when the extension bridge isn't
+///      installed/connected, not the primary path anymore.
+///   3. `.neutral` — no domain, no matching title.
+/// See README's Known Limitations for what's still imprecise about this.
 enum Categorizer {
-    private static let productive: Set<String> = [
+    static let productive: Set<String> = [
         "com.microsoft.VSCode", "com.apple.dt.Xcode", "com.todesktop.230313mzl4w4u92",
         "com.googlecode.iterm2", "com.apple.Terminal", "dev.warp.Warp-Stable",
         "com.github.GitHubClient", "com.postmanlabs.mac", "com.jetbrains.intellij",
         "com.figma.Desktop", "notion.id"
     ]
-    private static let neutral: Set<String> = [
+    static let neutral: Set<String> = [
         "com.tinyspeck.slackmacgap", "com.apple.mail", "us.zoom.xos",
         "com.microsoft.teams2", "com.apple.finder", "com.apple.systempreferences"
     ]
     // Dedicated native apps whose whole purpose is the distracting thing —
-    // no title-sniffing needed, the bundle ID alone is enough signal.
-    private static let distracting: Set<String> = [
+    // no title/domain-sniffing needed, the bundle ID alone is enough signal.
+    static let distracting: Set<String> = [
         "com.netflix.Netflix", "com.spotify.client", "com.reddit.Reddit",
         "com.burbn.instagram", "tv.twitch.desktop", "com.zhiliaoapp.musically"
     ]
     // Browsers: the app itself is neutral, but the SITE open in it often
-    // isn't — see the title-matching path in category(forBundleId:windowTitle:).
-    private static let browsers: Set<String> = [
+    // isn't — see domainMatch(_:) and the title-matching fallback below.
+    static let browsers: Set<String> = [
         "com.google.Chrome", "com.apple.Safari", "org.mozilla.firefox",
         "com.microsoft.edgemac", "com.brave.Browser", "com.operasoftware.Opera",
         "company.thebrowser.Browser" // Arc
     ]
+
+    // --- Domain-first matching (extension bridge path) ---------------------
+    // Exact-or-subdomain match (e.g. "music.youtube.com" matches
+    // "youtube.com", but "notyoutube.com" does not) — see domainMatch(_:).
+    static let distractingDomains: Set<String> = [
+        "youtube.com", "netflix.com", "reddit.com", "instagram.com", "tiktok.com",
+        "twitch.tv", "twitter.com", "x.com", "facebook.com", "hulu.com",
+        "disneyplus.com", "primevideo.com", "hbomax.com", "max.com", "9gag.com",
+        "pinterest.com", "buzzfeed.com"
+    ]
+    static let productiveDomains: Set<String> = [
+        "github.com", "gitlab.com", "notion.so", "figma.com", "atlassian.net",
+        "docs.google.com", "stackoverflow.com"
+    ]
+
+    // --- Title-keyword matching (AX fallback path) --------------------------
     // Case-insensitive substring match against the browser window's title
     // (== page title for every major browser). Named-site-specific on
     // purpose, not a general "looks entertainment-y" heuristic, to keep
-    // false positives low.
-    private static let distractingSiteKeywords: [String] = [
+    // false positives low. Only consulted when domainMatch(_:) found nothing
+    // (no bridge connected, or the site isn't in the domain lists).
+    static let distractingSiteKeywords: [String] = [
         "youtube", "netflix", "reddit", "instagram", "tiktok", "twitch",
         "twitter", "x.com", "facebook", "hulu", "disney+", "prime video",
         "hbo max", "9gag", "pinterest", "buzzfeed"
     ]
 
-    static func category(forBundleId bundleId: String, windowTitle: String?) -> AppCategory {
+    static func category(forBundleId bundleId: String, windowTitle: String?, domain: String? = nil) -> AppCategory {
         if browsers.contains(bundleId) {
+            if let domain, let matched = domainMatch(domain) {
+                return matched
+            }
             if let title = windowTitle?.lowercased(),
                distractingSiteKeywords.contains(where: { title.contains($0) }) {
                 return .distracting
@@ -201,5 +259,14 @@ enum Categorizer {
         if distracting.contains(bundleId) { return .distracting }
         if neutral.contains(bundleId) { return .neutral }
         return .uncategorized
+    }
+
+    /// nil means "no domain-list match" — NOT "neutral"; the caller falls
+    /// through to the title-keyword heuristic before defaulting to neutral.
+    static func domainMatch(_ domain: String) -> AppCategory? {
+        let d = domain.lowercased()
+        if distractingDomains.contains(where: { d == $0 || d.hasSuffix("." + $0) }) { return .distracting }
+        if productiveDomains.contains(where: { d == $0 || d.hasSuffix("." + $0) }) { return .productive }
+        return nil
     }
 }

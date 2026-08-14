@@ -16,6 +16,7 @@ interface IncomingEvent {
   appName?: unknown;
   appBundleId?: unknown;
   windowTitle?: unknown;
+  domain?: unknown;
   category?: unknown;
   isIdle?: unknown;
   startedAt?: unknown;
@@ -28,6 +29,7 @@ interface ValidatedEvent {
   appName: string;
   appBundleId: string;
   windowTitle: string | null;
+  domain: string | null;
   category: string;
   isIdle: boolean;
   startedAt: number;
@@ -43,6 +45,15 @@ function validateEvent(e: IncomingEvent, index: number): { ok: true; value: Vali
   }
   if (e.windowTitle !== undefined && e.windowTitle !== null && typeof e.windowTitle !== "string") {
     return { ok: false, index, reason: "windowTitle must be a string or null" };
+  }
+  // Expected to already be a bare domain (no scheme/path/query/fragment) by
+  // the time it gets here — the agent normalizes it before sending (see
+  // NativeMessagingHost.normalizeToDomain) — but this only validates type,
+  // not shape, since a malformed domain string is harmless to store as-is
+  // and rejecting the whole event over it would lose real activity data for
+  // no benefit.
+  if (e.domain !== undefined && e.domain !== null && typeof e.domain !== "string") {
+    return { ok: false, index, reason: "domain must be a string or null" };
   }
   const category = typeof e.category === "string" && VALID_CATEGORIES.has(e.category) ? e.category : "uncategorized";
   if (typeof e.isIdle !== "boolean") {
@@ -60,6 +71,7 @@ function validateEvent(e: IncomingEvent, index: number): { ok: true; value: Vali
       appName: e.appName,
       appBundleId: e.appBundleId,
       windowTitle: (e.windowTitle as string | null | undefined) ?? null,
+      domain: (e.domain as string | null | undefined) ?? null,
       category,
       isIdle: e.isIdle,
       startedAt: e.startedAt,
@@ -101,8 +113,8 @@ export function createApp(db: Database.Database): Express {
     `);
     const insertEvent = db.prepare(`
       INSERT INTO activity_events
-        (device_id, app_name, app_bundle_id, window_title, category, is_idle, started_at, ended_at, duration_ms)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        (device_id, app_name, app_bundle_id, window_title, domain, category, is_idle, started_at, ended_at, duration_ms)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     const accepted: number[] = [];
@@ -122,6 +134,7 @@ export function createApp(db: Database.Database): Express {
           value.appName,
           value.appBundleId,
           value.windowTitle,
+          value.domain,
           value.category,
           value.isIdle ? 1 : 0,
           value.startedAt,

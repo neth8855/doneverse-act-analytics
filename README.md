@@ -78,12 +78,35 @@ Device Detail views.
 - Clicking into a device shows the hourly chart and Recent Activity table
   filling in as you keep using your Mac.
 
+### Step 4 (optional) — Browser extension for accurate site categorization
+
+Without this, browser-site categorization (YouTube, Netflix, etc.) falls
+back to a substring match on the window title via Accessibility, which
+still works but is imprecise. Installing the extension makes it domain-based
+instead — see [`extension/README.md`](./extension/README.md) for the full
+setup (load unpacked, register the native messaging host, restart Chrome,
+verify with `--check-native-messaging`). Entirely optional; nothing else in
+the app depends on it.
+
 ### Running the backend tests (optional)
 
 ```bash
 cd backend
-npm test              # 8 tests, vitest
+npm test              # 17 tests, vitest
 ```
+
+### Running the agent tests (optional)
+
+```bash
+cd agent
+swift test
+```
+
+Requires a full **Xcode.app** install, not just Command Line Tools —
+XCTest.framework isn't bundled with CLT alone. `swift build`/running the
+agent itself never needs this; it's only `swift test`. If you only have CLT,
+the test files are still there to read; the logic they cover was verified
+against the real compiled binary during development (see `AI_USAGE.md`).
 
 ### Stopping everything
 
@@ -93,6 +116,13 @@ menu bar item (or `Ctrl+C` in its terminal).
 ## Architecture
 
 ```
+┌────────────────────┐                              ┌────────────────────┐
+│  Chrome Extension    │  chrome.runtime.connectNative │  Native Messaging    │
+│  (MV3, optional)      ├──────────────────────────────>  Host (same binary, │
+│  tab/window events     │  length-prefixed JSON, stdin  │  spawned by Chrome) │
+└────────────────────┘                              └──────────┬─────────┘
+                                                                  │ writes
+                                                                  ▼
 ┌────────────────────┐   HTTP POST, batched every ~20s   ┌───────────────────────┐
 │  macOS Menu Bar      │   X-API-Key auth                  │  Backend API           │
 │  Agent (Swift)        ├────────────────────────────────────>  Node + TS, Express │
@@ -100,13 +130,14 @@ menu bar item (or `Ctrl+C` in its terminal).
 │  5s sampling:          │                                    │  (better-sqlite3,      │
 │   - foreground app     │                                    │   raw SQL)             │
 │   - window title (opt) │                                    │                        │
-│   - idle (60s thresh.) │                                    │  POST /api/events      │
-│   - static categorizer │                                    │  GET  /api/devices     │
-│  Session-aggregated,   │                                    │  GET  /api/devices/    │
-│  buffered, batch-sent  │                                    │       :id/summary      │
-└────────────────────┘                                    │  GET  /api/activity    │
-                                                              │  GET  /api/overview    │
-                                                              └───────────┬────────────┘
+│   - browser domain     │◄── reads shared browser-context.json (~12s freshness) │
+│     (extension, opt)   │                                    │  POST /api/events      │
+│   - idle (60s thresh.) │                                    │  GET  /api/devices     │
+│   - domain-first        │                                    │  GET  /api/devices/    │
+│     categorizer         │                                    │       :id/summary      │
+│  Session-aggregated,   │                                    │  GET  /api/activity    │
+│  buffered, batch-sent  │                                    │  GET  /api/overview    │
+└────────────────────┘                                    └───────────┬────────────┘
                                                                           │ GET, polled 7s
                                                                           ▼
                                                               ┌───────────────────────┐
@@ -117,6 +148,10 @@ menu bar item (or `Ctrl+C` in its terminal).
                                                               │    hourly chart        │
                                                               └───────────────────────┘
 ```
+
+The extension and its native messaging bridge are optional and additive —
+the agent works exactly as before if neither is installed, just falling
+back to the Accessibility window-title heuristic for browser categorization.
 
 Full spec (schema, endpoint shapes, acceptance criteria, decisions and why)
 is archived at `~/.gstack/projects/code-test-fullstack/specs/` — see
@@ -152,15 +187,30 @@ need. `usePolling` in `dashboard/src/api.ts` is ~15 lines.
 - **Agent**: menu bar UI (Tracking/Paused, Pause/Resume/Open Dashboard/Quit),
   5s sampling, idle detection, session-aggregation (collapses consecutive
   identical samples into one session, splitting on app change, idle-state
-  change, *or* category change — so a YouTube detour inside an otherwise
-  productive browsing session gets its own accurately-timed entry instead
-  of being absorbed into it), app categorization (bundle-id based for
-  native apps, window-title keyword matching for browsers), graceful
-  Accessibility-permission degradation, buffered batched networking with
-  heartbeat, persisted device identity across restarts.
-- **Backend**: full schema, all 5 endpoints from the spec, API-key auth on
-  the write path, partial-batch validation (one malformed event doesn't drop
-  the rest of the batch), 8 passing tests (`npm test` in `backend/`).
+  change, category change, *or* domain change — so a YouTube detour inside
+  an otherwise productive browsing session gets its own accurately-timed
+  entry instead of being absorbed into it), domain-first app categorization
+  (bundle-id based for native apps; for browsers, an exact-or-subdomain
+  match against curated site lists when the browser extension bridge is
+  connected and fresh, falling back to window-title keyword matching
+  otherwise), graceful Accessibility-permission degradation, buffered
+  batched networking with heartbeat, persisted device identity across
+  restarts.
+- **Browser extension + Native Messaging bridge** (optional): an MV3
+  extension (`extension/`) reports active-tab domain/title on tab
+  activation, tab updates, and window focus changes to a Native Messaging
+  host built into the same agent binary (`--native-messaging-host`), which
+  writes a small shared state file the menu bar agent reads each sample
+  tick (advisory, ~12s freshness window, only trusted when it matches the
+  actually-frontmost browser). Setup automation
+  (`--setup-native-messaging <id>`) and a health check
+  (`--check-native-messaging`) are built into the agent binary — see
+  `extension/README.md`.
+- **Backend**: full schema (now including a `domain` column, with an
+  idempotent migration for databases created before this change), all 5
+  endpoints from the spec, API-key auth on the write path, partial-batch
+  validation (one malformed event doesn't drop the rest of the batch), 17
+  passing tests (`npm test` in `backend/`).
 - **Dashboard**: Overview (device list, active/idle totals, org-wide top
   apps bar chart, org-wide category donut chart) and Device Detail
   (per-device totals, hourly active/idle stacked chart, top apps bar
@@ -173,8 +223,9 @@ need. `usePolling` in `dashboard/src/api.ts` is ~15 lines.
 - **Verified end-to-end**: the actual compiled agent binary running against
   the actual backend, not mocked — see `AI_USAGE.md` for a real bug this
   caught (heartbeat wasn't independent of session-closing) and how it was
-  fixed.
-- Not built: Chrome extension (explicitly deferred — see below).
+  fixed, and for how the Native Messaging wire protocol was verified
+  against the real binary (length-prefixed frame in, domain-normalized
+  state file out).
 
 ## Known limitations
 
@@ -187,18 +238,32 @@ need. `usePolling` in `dashboard/src/api.ts` is ~15 lines.
 - **No real user auth/login system** for the dashboard.
 - **App categorization is a small hardcoded list**, not configurable or
   comprehensive — apps not in the list show as "uncategorized." For
-  browsers specifically, the agent checks the window title (page title)
-  against a curated list of distracting sites (YouTube, Netflix, Reddit,
-  Instagram, TikTok, Twitch, Twitter/X, Facebook, Hulu, Disney+, Prime
-  Video, HBO Max, 9GAG, Pinterest, BuzzFeed) — this is a substring-match
-  heuristic on text, not a real site/URL classifier: a title that happens
-  to contain one of those words for an unrelated reason would still be
-  flagged "distracting", and any site not on the list reads as "neutral"
-  regardless of how distracting it actually is. It also depends on
-  Accessibility permission being granted (same as window titles generally)
-  — without it, all browser activity falls back to "neutral". The accurate
-  version of this is exactly what the Chrome extension (URL + active-tab
-  access) would have solved — deliberately out of scope for this build.
+  browsers, categorization now checks two signals in order:
+  1. **Domain** (exact-or-subdomain match, e.g. "music.youtube.com" matches
+     "youtube.com") — but only when the browser extension is installed,
+     Chrome has been restarted since registering it, and the bridge's last
+     update is under ~12s old for the *currently frontmost* browser. This
+     is accurate (it's matching the real site), but still a small curated
+     domain list (17 distracting, 7 productive), not comprehensive.
+  2. **Window title keyword match** (fallback) — a curated list of
+     distracting-site keywords (YouTube, Netflix, Reddit, Instagram,
+     TikTok, Twitch, Twitter/X, Facebook, Hulu, Disney+, Prime Video, HBO
+     Max, 9GAG, Pinterest, BuzzFeed) checked as a case-insensitive
+     substring against the page title. This is what runs when the
+     extension isn't installed (or hasn't reported anything fresh) — it's
+     a substring heuristic on text, not a real classifier: a title that
+     happens to contain one of those words for an unrelated reason would
+     still be flagged "distracting". It also depends on Accessibility
+     permission being granted — without it, and without the extension,
+     browser activity falls back to "neutral".
+
+  Either way, any site not on the relevant list reads as "neutral"
+  regardless of how distracting it actually is — see `extension/README.md`
+  for the extension's own limitations (Chromium-only, best-effort browser
+  identification, MV3 service-worker lifecycle) and privacy notes (sends
+  url/title/browser/timestamp only, over the local native-messaging pipe;
+  the agent strips the URL down to a bare domain — no path, query string,
+  or fragment — before it's ever written to disk or sent to the backend).
 - **Aggregation is computed on-read via SQL**, not pre-rolled-up. Fine at
   demo data volumes; would not scale to a real deployment with months of
   history per device.
@@ -206,25 +271,37 @@ need. `usePolling` in `dashboard/src/api.ts` is ~15 lines.
   (mostly via `better-sqlite3`'s `prebuild-install` chain and older
   `recharts` deps). Not addressed — out of scope for a demo, would need
   attention before anything resembling production use.
-- **Agent-side automated tests: none.** Given the 1-day budget, backend
-  logic (higher density, easier to isolate) got the test investment; the
-  agent was verified manually and via the end-to-end run described above,
-  not with an XCTest suite.
+- **Agent-side automated tests cover the new categorization/bridge logic,
+  not everything.** `agent/Tests/DoneverseAgentTests/` has XCTest coverage
+  for `Categorizer`, `NativeMessagingHost`, and `BrowserContextStore` (29
+  tests) — but `ActivityMonitor`'s session-aggregation state machine itself
+  still isn't covered, and running `swift test` at all requires a full
+  Xcode.app install (Command Line Tools alone don't bundle XCTest.framework
+  on macOS). This machine only had CLT during development, so these tests
+  were written and are believed correct by inspection plus a disposable
+  self-test harness that exercised the same production functions directly
+  through the compiled binary (see `AI_USAGE.md`) — not by a `swift test`
+  run, which nobody with only CLT installed can do either.
 - **Window titles require Accessibility permission**, which macOS won't
   grant non-interactively — first-run users need to explicitly approve it
   in System Settings for that one field; everything else works without it.
 
 ## What I'd improve with more time
 
-- XCTest coverage for the agent (`ActivityMonitor`'s session-aggregation
-  logic in particular — it's the trickiest state machine in the codebase
-  and currently only manually verified).
+- More XCTest coverage for the agent — `ActivityMonitor`'s session-
+  aggregation logic (`tick()`'s state machine) still has no automated
+  tests of its own; `Categorizer`, `NativeMessagingHost`, and
+  `BrowserContextStore` now do (`agent/Tests/DoneverseAgentTests/`), but
+  they need a full Xcode.app install to actually run (`swift test`) — see
+  Known Limitations.
 - Real auth on the dashboard/read endpoints, not just the ingest path.
 - Pre-aggregated hourly/daily rollup tables instead of computing on read,
   once data volume justifies it.
-- The Chrome extension (active tab + domain tracking), which was explicitly
-  scoped out to keep the required 3 components solid on a 1-day budget.
+- A persistent (rather than lazily-reconnected) native messaging Port —
+  the current MV3 service-worker approach is correct but means the first
+  event after each worker suspend/wake cycle pays a reconnect cost.
 - A configurable categorization list instead of a hardcoded one (e.g. a
-  small JSON file the backend serves and the agent/dashboard both read).
+  small JSON file the backend serves and the agent/dashboard both read) —
+  now doubly true with two lists (domain + title keyword) instead of one.
 - Deploying the backend + dashboard somewhere reachable instead of
   local-only, once auth is in place to make that safe.

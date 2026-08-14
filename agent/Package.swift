@@ -10,6 +10,11 @@ let package = Package(
         .executableTarget(
             name: "DoneverseAgent",
             path: "Sources/DoneverseAgent"
+        ),
+        .testTarget(
+            name: "DoneverseAgentTests",
+            dependencies: ["DoneverseAgent"],
+            path: "Tests/DoneverseAgentTests"
         )
     ]
 )

@@ -11,6 +11,7 @@ CREATE TABLE IF NOT EXISTS activity_events (
   app_name TEXT NOT NULL,
   app_bundle_id TEXT NOT NULL,
   window_title TEXT,
+  domain TEXT,
   category TEXT NOT NULL DEFAULT 'uncategorized',
   is_idle INTEGER NOT NULL DEFAULT 0,
   started_at INTEGER NOT NULL,

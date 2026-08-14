@@ -93,6 +93,70 @@ describe("POST /api/events", () => {
     const activity = await request(app).get("/api/activity");
     expect(activity.body.rows[0].category).toBe("uncategorized");
   });
+
+  // Backend payload compatibility for the domain-first categorization change
+  // (requirement: "backend payload compatibility if schema/API changes").
+  it("accepts and round-trips a domain field sent by browser-tab-aware agent events", async () => {
+    const app = freshApp();
+    const now = Date.now();
+    const res = await request(app)
+      .post("/api/events")
+      .set("X-API-Key", "test-key")
+      .send({
+        deviceId: "d1",
+        events: [
+          {
+            appName: "Google Chrome",
+            appBundleId: "com.google.Chrome",
+            windowTitle: "Example - YouTube",
+            domain: "youtube.com",
+            category: "distracting",
+            isIdle: false,
+            startedAt: now - 10_000,
+            endedAt: now
+          }
+        ]
+      });
+    expect(res.status).toBe(201);
+
+    const activity = await request(app).get("/api/activity");
+    expect(activity.body.rows[0].domain).toBe("youtube.com");
+  });
+
+  it("defaults a missing domain to null rather than rejecting (older agent builds won't send it)", async () => {
+    const app = freshApp();
+    const now = Date.now();
+    const res = await request(app)
+      .post("/api/events")
+      .set("X-API-Key", "test-key")
+      .send({
+        deviceId: "d1",
+        events: [{ appName: "VS Code", appBundleId: "com.microsoft.VSCode", isIdle: false, startedAt: now - 1000, endedAt: now }]
+      });
+    expect(res.status).toBe(201);
+
+    const activity = await request(app).get("/api/activity");
+    expect(activity.body.rows[0].domain).toBeNull();
+  });
+
+  it("rejects a non-string domain but isolates it from the rest of the batch", async () => {
+    const app = freshApp();
+    const now = Date.now();
+    const res = await request(app)
+      .post("/api/events")
+      .set("X-API-Key", "test-key")
+      .send({
+        deviceId: "d1",
+        events: [
+          { appName: "Valid App", appBundleId: "com.valid.app", isIdle: false, startedAt: now - 5000, endedAt: now },
+          { appName: "Bad Domain", appBundleId: "com.google.Chrome", domain: 12345, isIdle: false, startedAt: now - 5000, endedAt: now }
+        ]
+      });
+    expect(res.status).toBe(207);
+    expect(res.body.acceptedCount).toBe(1);
+    expect(res.body.rejected).toHaveLength(1);
+    expect(res.body.rejected[0].index).toBe(1);
+  });
 });
 
 describe("GET /api/activity", () => {

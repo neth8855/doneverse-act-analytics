@@ -1,5 +1,39 @@
 import AppKit
 
+// Argv dispatch: the same compiled binary serves three roles depending on
+// how it's invoked --
+//   (no args)                                  -> menu bar app (below)
+//   --native-messaging-host                     -> Chrome spawns this via the
+//                                                   wrapper script registered
+//                                                   in the host manifest;
+//                                                   reads stdin, never touches
+//                                                   NSApplication/AppKit UI
+//   --setup-native-messaging <extension-id>      -> writes the host manifest
+//   --check-native-messaging                     -> prints bridge status
+// This must run before NSApplication.shared/app.run() below, and must exit()
+// rather than fall through, since the host-mode process has no menu bar UI
+// to run.
+let arguments = CommandLine.arguments
+
+if arguments.contains("--native-messaging-host") {
+    NativeMessagingHost.run()
+    exit(0)
+}
+
+if let flagIndex = arguments.firstIndex(of: "--setup-native-messaging") {
+    guard arguments.count > flagIndex + 1 else {
+        FileHandle.standardError.write(Data("Usage: DoneverseAgent --setup-native-messaging <chrome-extension-id>\n".utf8))
+        exit(1)
+    }
+    NativeMessagingSetup.run(extensionId: arguments[flagIndex + 1])
+    exit(0)
+}
+
+if arguments.contains("--check-native-messaging") {
+    NativeMessagingSetup.healthCheck()
+    exit(0)
+}
+
 /// Entry point + menu bar UI. Runs as an accessory app (no Dock icon, no
 /// main window) — the NSStatusItem in the menu bar IS the app's visible
 /// presence, satisfying the brief's "must be visible and easy to stop or

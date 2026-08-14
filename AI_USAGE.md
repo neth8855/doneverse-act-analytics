@@ -308,6 +308,113 @@ mine to kill) — they'll need to relaunch `.build/debug/DoneverseAgent` to
 pick up the new categorization logic, since a compiled Swift binary
 doesn't hot-reload the way the Node/Vite dev servers do.
 
+## Post-submission enhancement 4: Chrome extension + Native Messaging bridge
+
+Ask (verbatim, detailed): implement end-to-end browser active-tab tracking
+via Chrome Native Messaging — an MV3 extension, a Swift native-messaging
+listener, domain-first categorization, graceful fallback to the existing
+Accessibility title heuristic, setup automation for the host manifest,
+health checks, and tests including payload-parsing robustness and backend
+compatibility. This was the exact thing every prior categorization pass
+(including enhancement 3, immediately above) had logged as "deliberately
+out of scope" — the user asked for it directly this time, by name.
+
+**Architecture decision made and stated up front, not discovered by
+accident:** the Native Messaging host process Chrome spawns is ephemeral
+(one per extension connection, killed when it ends) and is a *different OS
+process* from the long-running menu bar agent — even though both are
+invocations of the same compiled binary. An in-memory singleton can't
+bridge that gap. Claude chose a small JSON state file
+(`~/Library/Application Support/DoneverseAgent/browser-context.json`,
+atomic write via temp-file-then-rename) over a Unix socket — matching this
+project's established preference (polling over WebSockets, raw SQL over an
+ORM) for the simplest thing that's still correct at this scale, and making
+the bridge trivially inspectable (`cat` the file) for the health-check
+requirement.
+
+**A real bug found via live protocol testing, not just unit-level
+reasoning.** After building the stdin frame reader
+(`NativeMessagingHost.swift`), Claude piped a real length-prefixed frame
+into the compiled binary via `--native-messaging-host < frame.bin` to
+verify the actual wire protocol, not just the pure parsing functions. It
+appeared broken — "stdin closed, exiting cleanly" on the very first read,
+even though a standalone test of the identical read loop at the top level
+of `main.swift` worked fine. Rather than assume the standalone test was
+"good enough" and move on, Claude added temporary instrumentation directly
+into `readExactly()` and reran — which revealed the frame *was* being read
+correctly (4 bytes length, then 165 bytes payload, then a correct EOF on
+the next frame that didn't exist). The original test just hadn't printed
+anything on success, since `handle()` only logs on failure — it had
+actually worked the whole time. Removed all instrumentation once confirmed.
+
+**A near-miss caught and fixed immediately, not after the fact.** That same
+protocol test used `env HOME=<scratch dir>` to try to keep the write out of
+the real user's Application Support directory — but
+`FileManager.homeDirectoryForCurrentUser` ignores the `HOME` env var
+override on macOS (it reads the user database directly), so the test frame
+(a synthetic "youtube.com" / "Test Video - YouTube" context, with a
+timestamp intentionally set far in the future to test freshness handling)
+landed in the *real* `browser-context.json` — the same file the user's
+actual running agent (confirmed still running, a separate process, via
+`ps`) reads every 5 seconds. Because the timestamp was in the future, the
+freshness check would have read it as valid, meaning the next time the
+user's real Chrome was frontmost, the live agent could have logged a false
+"youtube.com" session. Claude caught this immediately after the test (by
+checking the real path, on the hypothesis that the HOME override might not
+have worked) and deleted the file before it could be sampled. Logged here
+rather than left implicit, same as the earlier `.gitignore`/WAL near-miss.
+
+**Test framework friction, handled honestly rather than papered over.**
+This machine has only Xcode Command Line Tools, not a full Xcode.app
+install. `swift build` works fine on CLT alone, but `swift test` doesn't —
+neither `XCTest` nor the newer `Testing` framework is bundled with CLT (both
+are Xcode-only on macOS, confirmed by `find`-ing for both frameworks
+system-wide and finding neither). Claude tried `Testing` first, hit the
+same wall, and settled on XCTest as the more portable choice for a reviewer
+who does have full Xcode — then, since it genuinely could not run the
+suite in this environment, built a temporary, disposable `--self-test` CLI
+flag in `main.swift` that called the exact same production functions
+(`Categorizer.category`, `NativeMessagingHost.normalize`/`normalizeToDomain`,
+`BrowserContextStore`) with the same assertions as the XCTest files, ran it
+against the real compiled binary (15/15 passed), and then deleted the flag
+before committing — the same "verify for real, then remove the scaffolding"
+pattern already established in this project for the heartbeat bug. The
+XCTest suite (29 tests across `CategorizerTests`, `NativeMessagingHostTests`,
+`BrowserContextStoreTests`) ships in the repo either way; this machine just
+can't be the one to run `swift test` and prove it green.
+
+**Schema/migration handled for the user's real, non-empty database.** The
+backend's `activity_events` table gained a `domain TEXT` column. Since
+`CREATE TABLE IF NOT EXISTS` doesn't retroactively alter an existing table,
+Claude added an idempotent `PRAGMA table_info` check + `ALTER TABLE ADD
+COLUMN` guard in `db.ts`, then verified it directly against the user's real
+`backend/data/activity.db` (138 real rows) via a throwaway `tsx` script
+before considering it done — confirmed the column was added and all 138
+rows survived, then deleted the script.
+
+**What ships:** `extension/` (MV3 manifest + background service worker,
+listening for tab activation/update and window focus events, sending
+url/title/browser/timestamp over `chrome.runtime.connectNative`);
+`agent/native-host/doneverse-native-host.sh` (the wrapper script Chrome
+actually execs); `NativeMessagingHost.swift` (stdin framing, URL→domain
+normalization that strips query/fragment and rejects non-http(s) schemes,
+malformed-payload handling that drops-and-logs rather than crashes);
+`BrowserContext.swift` (the file-backed shared state, injectable for
+tests); `NativeMessagingSetup.swift` (`--setup-native-messaging <id>` /
+`--check-native-messaging`); `Categorizer` rewritten for domain-first
+matching with the title-keyword path demoted to fallback; session-splitting
+extended to also split on domain change, not just app/idle/category;
+`backend`'s schema/validation/tests extended for the new `domain` field.
+Verified: `swift build` clean, 17/17 backend tests (14 existing + 3 new)
+passing, the real end-to-end protocol test described above, and the
+real-database migration check.
+
+**Honest limitation carried into README, not hidden:** this is still two
+curated lists (17 distracting / 7 productive domains, 16 keyword-fallback
+terms), not a comprehensive or configurable classifier — same category of
+limitation as enhancement 3, just with a more accurate primary signal now
+that the extension is actually installed and connected.
+
 ## Wrap-up
 
 Final state: all 3 required components built, individually verified (Swift
@@ -315,11 +422,14 @@ build, backend typecheck+tests, dashboard typecheck+build), and verified
 together end-to-end with a real bug found and fixed in that last step (see
 "End-to-end verification" below). Chrome extension explicitly not built, per
 the locked scope decision, in favor of getting the required 3 components
-solid within the 1-day budget. README.md covers setup, architecture,
-rationale, what's done, limitations, and what I'd improve — all written
-honestly rather than polished to hide the rough edges (the false-positive
-redaction scan, the API-key module-load bug, the heartbeat bug are all still
-described here, not cleaned out of the record).
+solid within the 1-day budget. (Later built anyway, on direct request — see
+"Post-submission enhancement 4" above; this paragraph is left as the
+original submission-time snapshot rather than edited after the fact.)
+README.md covers setup, architecture, rationale, what's done, limitations,
+and what I'd improve — all written honestly rather than polished to hide
+the rough edges (the false-positive redaction scan, the API-key
+module-load bug, the heartbeat bug are all still described here, not
+cleaned out of the record).
 
 ### Desktop Agent (Swift, macOS)
 
