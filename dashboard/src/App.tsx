@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { Overview } from "./Overview";
 import { DeviceDetail } from "./DeviceDetail";
+import { Header } from "./Header";
+import type { Range } from "./RangeToggle";
 
 /**
  * No router dependency — just two screens and local state. Adding
@@ -9,13 +11,19 @@ import { DeviceDetail } from "./DeviceDetail";
  */
 export function App() {
   const [selectedDeviceId, setSelectedDeviceId] = useState<string | null>(null);
+  const [range, setRange] = useState<Range>("today");
 
   return (
     <div className="app">
+      <Header
+        subtitle={selectedDeviceId ? "Device Detail" : "Overview"}
+        range={range}
+        onRangeChange={setRange}
+      />
       {selectedDeviceId ? (
-        <DeviceDetail deviceId={selectedDeviceId} onBack={() => setSelectedDeviceId(null)} />
+        <DeviceDetail deviceId={selectedDeviceId} range={range} onBack={() => setSelectedDeviceId(null)} />
       ) : (
-        <Overview onSelectDevice={setSelectedDeviceId} />
+        <Overview range={range} onSelectDevice={setSelectedDeviceId} />
       )}
     </div>
   );

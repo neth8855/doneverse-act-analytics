@@ -1,18 +1,22 @@
 import { api, usePolling, formatDuration, formatRelativeTime } from "./api";
+import { TopAppsBarChart } from "./charts/TopAppsBarChart";
+import { CategoryPieChart } from "./charts/CategoryPieChart";
+import type { Range } from "./RangeToggle";
 
 interface Props {
+  range: Range;
   onSelectDevice: (deviceId: string) => void;
 }
 
-export function Overview({ onSelectDevice }: Props) {
-  const { data: overview, error: overviewError } = usePolling(() => api.overview("today"), 7000);
+export function Overview({ range, onSelectDevice }: Props) {
+  const { data: overview, error: overviewError } = usePolling(() => api.overview(range), 7000, [range]);
   const { data: devices, error: devicesError } = usePolling(() => api.devices(), 7000);
   const { data: activity } = usePolling(() => api.activity(undefined, 15), 7000);
 
+  const rangeLabel = range === "today" ? "today" : "last 7 days";
+
   return (
     <div>
-      <h1>Activity Overview</h1>
-
       {(overviewError || devicesError) && (
         <div className="banner banner-error">
           Can't reach the backend at http://localhost:3001 — is it running? ({overviewError ?? devicesError})
@@ -21,8 +25,8 @@ export function Overview({ onSelectDevice }: Props) {
 
       <div className="stat-grid">
         <StatCard label="Devices online" value={overview ? `${overview.onlineDevices} / ${overview.totalDevices}` : "…"} />
-        <StatCard label="Active time (today)" value={overview ? formatDuration(overview.totals.activeMs) : "…"} />
-        <StatCard label="Idle time (today)" value={overview ? formatDuration(overview.totals.idleMs) : "…"} />
+        <StatCard label={`Active time (${rangeLabel})`} value={overview ? formatDuration(overview.totals.activeMs) : "…"} />
+        <StatCard label={`Idle time (${rangeLabel})`} value={overview ? formatDuration(overview.totals.idleMs) : "…"} />
       </div>
 
       <section>
@@ -63,38 +67,36 @@ export function Overview({ onSelectDevice }: Props) {
 
       <div className="two-col">
         <section>
-          <h2>Top apps (org-wide, today)</h2>
-          {!overview || overview.topApps.length === 0 ? (
-            <p className="muted">No activity recorded yet.</p>
-          ) : (
-            <ul className="app-list">
-              {overview.topApps.map(a => (
-                <li key={a.appName}>
-                  <span>{a.appName}</span>
-                  <span className="muted">{formatDuration(a.totalMs)}</span>
-                </li>
-              ))}
-            </ul>
-          )}
+          <h2>Top apps (org-wide, {rangeLabel})</h2>
+          <div className="chart-card">
+            <TopAppsBarChart data={overview?.topApps ?? []} />
+          </div>
         </section>
 
         <section>
-          <h2>Recent activity</h2>
-          {!activity || activity.length === 0 ? (
-            <p className="muted">No activity recorded yet.</p>
-          ) : (
-            <ul className="activity-list">
-              {activity.map(e => (
-                <li key={e.id}>
-                  <strong>{e.deviceName}</strong> — {e.app_name}
-                  {e.is_idle ? " (idle)" : ""}
-                  <div className="muted small">{formatRelativeTime(e.started_at)} · {formatDuration(e.duration_ms)}</div>
-                </li>
-              ))}
-            </ul>
-          )}
+          <h2>Time by category (org-wide, {rangeLabel})</h2>
+          <div className="chart-card">
+            <CategoryPieChart data={overview?.byCategory ?? []} />
+          </div>
         </section>
       </div>
+
+      <section>
+        <h2>Recent activity</h2>
+        {!activity || activity.length === 0 ? (
+          <p className="muted">No activity recorded yet.</p>
+        ) : (
+          <ul className="activity-list">
+            {activity.map(e => (
+              <li key={e.id}>
+                <strong>{e.deviceName}</strong> — {e.app_name}
+                {e.is_idle ? " (idle)" : ""}
+                <div className="muted small">{formatRelativeTime(e.started_at)} · {formatDuration(e.duration_ms)}</div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
     </div>
   );
 }

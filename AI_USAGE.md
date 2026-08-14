@@ -128,6 +128,72 @@ writing code.
 Entries below are appended as each component (agent → backend → dashboard)
 is actually built, in the order the brief requires.
 
+## Post-submission enhancement: charts, header, range toggle
+
+After the initial 3-component build was done and committed, I asked for
+charts, a proper UI header/title, and any other recommended additions —
+explicitly "do not break any features." Claude's approach:
+
+- **Backend**: added `byCategory` to `GET /api/overview` (org-wide category
+  totals — previously only available per-device). Purely additive to the
+  response shape; extended the existing test file with a new assertion
+  rather than touching passing tests, ran the full suite (9/9 passed) before
+  moving on.
+- **New reusable chart components** (`charts/TopAppsBarChart.tsx`,
+  `charts/CategoryPieChart.tsx`) instead of writing chart code twice —
+  both Overview and DeviceDetail now use the same components for
+  time-by-app (horizontal bar) and time-by-category (donut).
+- **Header + branding** (`Header.tsx`): app title, current-page subtitle.
+- **Range toggle** (`RangeToggle.tsx`): exposed the backend's existing
+  `?range=today|7d` param, which the UI had never used — every read
+  endpoint already supported it and was already tested; this was a genuine
+  "recommended addition" in the sense that it used capability that was
+  already built and safe, not new surface area.
+
+**What actually caught real problems: browser verification, not just
+build/typecheck.** `npm run build` and `npm test` all passed clean on the
+first attempt for every change above — but a build passing doesn't mean a
+chart renders. Claude used the chrome-devtools MCP tools to actually load
+the dashboard, post synthetic data through the real API, and look at it:
+
+1. First screenshot showed the new bar chart rendering axis labels but
+   **zero visible bars**, despite the API returning real data. Rather than
+   assume the component was broken, Claude inspected the live DOM
+   (`evaluate_script` reading actual SVG `path`/`rect` elements) before
+   touching any code.
+2. That investigation surfaced something unrelated to the chart entirely:
+   multiple **stray background processes** — an old `DoneverseAgent`
+   binary and a `tsx watch` backend — left running from earlier testing
+   in this same session, fighting over port 3001 and writing real system
+   activity data into whatever database happened to be at that path at
+   that moment. Claude found and killed them (`ps`/`lsof`), which is worth
+   being honest about: an activity-monitoring agent silently running
+   longer than intended, even as a testing artifact, is exactly the kind
+   of thing this assignment's privacy section warns against. It wasn't
+   hidden or stealthy by design, and it was on the developer's own
+   machine during active testing — but "confirmed dead" ended up wrong
+   twice in a row, which is worth flagging plainly rather than smoothing
+   over.
+3. Re-tested in a fully clean environment (verified via `ps`/`lsof`, not
+   assumed) and the "empty bar chart" did not reproduce — it rendered
+   correctly with 1 app and with 3 apps. Root-caused as a symptom of the
+   process chaos above (dashboard likely polled a backend mid-crash/restart
+   at that exact moment), not a defect in `TopAppsBarChart.tsx`.
+4. Separately investigated an apparent "Device Detail silently reverts to
+   Overview" issue by testing navigation deliberately (click → immediate
+   check, click → 15s-wait check, explicit Back-button click) — this did
+   NOT reproduce either. The one time it happened, an explicit
+   `navigate_page(reload)` call had happened in between (which resets all
+   React state by design, including page navigation) — not a bug, just
+   Claude initially not accounting for its own prior action when reading
+   the symptom.
+
+Both "bugs" turned out to be non-bugs once isolated properly, but the
+investigation was real, not hand-waved — DOM inspection, process/port
+inspection, and repeatable before/after tests, not "looks fine to me."
+I'd rather have that shown here than a claim that everything just worked
+first try, which it didn't.
+
 ## Wrap-up
 
 Final state: all 3 required components built, individually verified (Swift

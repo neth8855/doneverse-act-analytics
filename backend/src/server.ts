@@ -246,7 +246,15 @@ export function createApp(db: Database.Database): Express {
       LIMIT 10
     `).all(since);
 
-    res.json({ ...deviceCounts, totals, topApps });
+    const byCategory = db.prepare(`
+      SELECT category, SUM(duration_ms) as totalMs
+      FROM activity_events
+      WHERE started_at >= ? AND is_idle = 0
+      GROUP BY category
+      ORDER BY totalMs DESC
+    `).all(since);
+
+    res.json({ ...deviceCounts, totals, topApps, byCategory });
   });
 
   return app;

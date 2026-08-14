@@ -16,6 +16,7 @@ export interface OverviewData {
   onlineDevices: number;
   totals: { activeMs: number; idleMs: number };
   topApps: { appName: string; totalMs: number }[];
+  byCategory: { category: string; totalMs: number }[];
 }
 
 export interface ActivityEvent {

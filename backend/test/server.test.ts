@@ -133,5 +133,30 @@ describe("GET /api/overview", () => {
     expect(res.body).toHaveProperty("onlineDevices");
     expect(res.body).toHaveProperty("totals");
     expect(res.body).toHaveProperty("topApps");
+    expect(res.body).toHaveProperty("byCategory");
+  });
+
+  it("aggregates org-wide category totals across multiple devices", async () => {
+    const app = freshApp();
+    const now = Date.now();
+    await request(app)
+      .post("/api/events")
+      .set("X-API-Key", "test-key")
+      .send({
+        deviceId: "d1",
+        events: [{ appName: "VS Code", appBundleId: "com.vscode", category: "productive", isIdle: false, startedAt: now - 10_000, endedAt: now }]
+      });
+    await request(app)
+      .post("/api/events")
+      .set("X-API-Key", "test-key")
+      .send({
+        deviceId: "d2",
+        events: [{ appName: "Netflix", appBundleId: "com.netflix", category: "distracting", isIdle: false, startedAt: now - 20_000, endedAt: now - 10_000 }]
+      });
+
+    const res = await request(app).get("/api/overview");
+    const categories = res.body.byCategory.map((c: { category: string }) => c.category);
+    expect(categories).toContain("productive");
+    expect(categories).toContain("distracting");
   });
 });

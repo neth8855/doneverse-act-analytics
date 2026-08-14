@@ -1,17 +1,22 @@
 import { useMemo } from "react";
 import { BarChart, Bar, XAxis, YAxis, Tooltip, Legend, ResponsiveContainer, CartesianGrid } from "recharts";
 import { api, usePolling, formatDuration, type ActivityEvent } from "./api";
+import { TopAppsBarChart } from "./charts/TopAppsBarChart";
+import { CategoryPieChart } from "./charts/CategoryPieChart";
+import type { Range } from "./RangeToggle";
 
 interface Props {
   deviceId: string;
+  range: Range;
   onBack: () => void;
 }
 
-export function DeviceDetail({ deviceId, onBack }: Props) {
-  const { data: summary, error: summaryError } = usePolling(() => api.deviceSummary(deviceId, "today"), 7000, [deviceId]);
+export function DeviceDetail({ deviceId, range, onBack }: Props) {
+  const { data: summary, error: summaryError } = usePolling(() => api.deviceSummary(deviceId, range), 7000, [deviceId, range]);
   const { data: activity } = usePolling(() => api.activity(deviceId, 200), 7000, [deviceId]);
 
   const hourlyBuckets = useMemo(() => bucketByHour(activity ?? []), [activity]);
+  const rangeLabel = range === "today" ? "today" : "last 7 days";
 
   return (
     <div>
@@ -28,11 +33,11 @@ export function DeviceDetail({ deviceId, onBack }: Props) {
           <div className="stat-grid">
             <div className="stat-card">
               <div className="stat-value">{formatDuration(summary.totals.activeMs)}</div>
-              <div className="stat-label">Active (today)</div>
+              <div className="stat-label">Active ({rangeLabel})</div>
             </div>
             <div className="stat-card">
               <div className="stat-value">{formatDuration(summary.totals.idleMs)}</div>
-              <div className="stat-label">Idle (today)</div>
+              <div className="stat-label">Idle ({rangeLabel})</div>
             </div>
           </div>
 
@@ -41,51 +46,35 @@ export function DeviceDetail({ deviceId, onBack }: Props) {
             {hourlyBuckets.every(b => b.activeMinutes === 0 && b.idleMinutes === 0) ? (
               <p className="muted">Not enough activity recorded yet to chart.</p>
             ) : (
-              <ResponsiveContainer width="100%" height={260}>
-                <BarChart data={hourlyBuckets}>
-                  <CartesianGrid strokeDasharray="3 3" />
-                  <XAxis dataKey="hourLabel" fontSize={12} />
-                  <YAxis fontSize={12} label={{ value: "minutes", angle: -90, position: "insideLeft" }} />
-                  <Tooltip />
-                  <Legend />
-                  <Bar dataKey="activeMinutes" name="Active" stackId="a" fill="#2563eb" />
-                  <Bar dataKey="idleMinutes" name="Idle" stackId="a" fill="#cbd5e1" />
-                </BarChart>
-              </ResponsiveContainer>
+              <div className="chart-card">
+                <ResponsiveContainer width="100%" height={260}>
+                  <BarChart data={hourlyBuckets}>
+                    <CartesianGrid strokeDasharray="3 3" />
+                    <XAxis dataKey="hourLabel" fontSize={12} />
+                    <YAxis fontSize={12} label={{ value: "minutes", angle: -90, position: "insideLeft" }} />
+                    <Tooltip />
+                    <Legend />
+                    <Bar dataKey="activeMinutes" name="Active" stackId="a" fill="#2563eb" />
+                    <Bar dataKey="idleMinutes" name="Idle" stackId="a" fill="#cbd5e1" />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
             )}
           </section>
 
           <div className="two-col">
             <section>
-              <h2>Top apps</h2>
-              {summary.topApps.length === 0 ? (
-                <p className="muted">No activity recorded yet.</p>
-              ) : (
-                <ul className="app-list">
-                  {summary.topApps.map(a => (
-                    <li key={a.appName}>
-                      <span>{a.appName}</span>
-                      <span className="muted">{formatDuration(a.totalMs)}</span>
-                    </li>
-                  ))}
-                </ul>
-              )}
+              <h2>Top apps ({rangeLabel})</h2>
+              <div className="chart-card">
+                <TopAppsBarChart data={summary.topApps} />
+              </div>
             </section>
 
             <section>
-              <h2>By category</h2>
-              {summary.byCategory.length === 0 ? (
-                <p className="muted">No activity recorded yet.</p>
-              ) : (
-                <ul className="app-list">
-                  {summary.byCategory.map(c => (
-                    <li key={c.category}>
-                      <span className={`category-dot category-${c.category}`} /> {c.category}
-                      <span className="muted"> {formatDuration(c.totalMs)}</span>
-                    </li>
-                  ))}
-                </ul>
-              )}
+              <h2>By category ({rangeLabel})</h2>
+              <div className="chart-card">
+                <CategoryPieChart data={summary.byCategory} />
+              </div>
             </section>
           </div>
         </>
