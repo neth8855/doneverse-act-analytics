@@ -11,11 +11,19 @@ during end-to-end testing.
 
 ## Quick start
 
-You need: macOS (agent won't run elsewhere), Node.js 18+, Swift 5.9+ (ships
-with Xcode Command Line Tools — `xcode-select --install` if you don't have
-it).
+### Prerequisites
 
-**1. Backend** (start first — the agent and dashboard both need it running)
+- macOS (the agent won't build/run on other platforms)
+- Node.js 18+ (`node -v`)
+- Swift 5.9+ — ships with Xcode Command Line Tools; if `swift --version`
+  fails, run `xcode-select --install`
+
+Each component (backend, agent, dashboard) runs in its own terminal tab/
+window — you'll have 3 running at once. Start them in this order.
+
+### Step 1 — Start the backend
+
+The agent and dashboard both need it running first.
 
 ```bash
 cd backend
@@ -23,11 +31,15 @@ npm install
 npm run dev          # http://localhost:3001
 ```
 
-Optional: copy `.env.example` to `.env` to change the API key or port. The
-agent's default key matches the backend's default (`dev-local-key`) so
-there's nothing to configure for a local demo.
+Leave this running. You should see it log that it's listening on port 3001.
 
-**2. Desktop agent**
+Optional: copy `.env.example` to `.env` to change the API key or port —
+`cp .env.example .env`. The agent's default key matches the backend's
+default (`dev-local-key`), so there's nothing to configure for a local demo.
+
+### Step 2 — Build and run the desktop agent
+
+In a new terminal:
 
 ```bash
 cd agent
@@ -36,11 +48,16 @@ swift build
 ```
 
 A menu bar item appears (`● Tracking`). Click it for Pause/Resume, Open
-Dashboard, and Quit. First launch will not have Accessibility permission —
-window titles will be `null` until you grant it (menu item: "Enable Window
-Titles…"); everything else works immediately regardless.
+Dashboard, and Quit.
 
-**3. Dashboard**
+First launch won't have Accessibility permission — window titles will be
+`null` until you grant it via the menu item "Enable Window Titles…" (opens
+System Settings ▸ Privacy & Security ▸ Accessibility). Everything else
+(app tracking, idle detection, categorization) works immediately regardless.
+
+### Step 3 — Start the dashboard
+
+In another new terminal:
 
 ```bash
 cd dashboard
@@ -48,8 +65,30 @@ npm install
 npm run dev           # http://localhost:5173
 ```
 
-Open `http://localhost:5173`. A device should appear within ~20s (the
-agent's first flush interval).
+Open `http://localhost:5173` in your browser. A device should appear
+within ~20s (the agent's first flush interval). Use the app for a bit
+(switch windows, let it idle) to see data populate the Overview and
+Device Detail views.
+
+### Verifying it's working
+
+- Backend terminal shows incoming `POST /api/events` logs roughly every 20s.
+- Dashboard's device list shows your Mac's hostname within ~20s of the
+  agent starting.
+- Clicking into a device shows the hourly chart and Recent Activity table
+  filling in as you keep using your Mac.
+
+### Running the backend tests (optional)
+
+```bash
+cd backend
+npm test              # 8 tests, vitest
+```
+
+### Stopping everything
+
+`Ctrl+C` in the backend and dashboard terminals; Quit from the agent's
+menu bar item (or `Ctrl+C` in its terminal).
 
 ## Architecture
 
