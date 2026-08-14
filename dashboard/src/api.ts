@@ -1,4 +1,5 @@
 import { useEffect, useState, useCallback } from "react";
+import type { Range } from "./RangeToggle";
 
 const API_BASE = "http://localhost:3001";
 
@@ -40,6 +41,25 @@ export interface DeviceDetailSummary {
   byCategory: { category: string; totalMs: number }[];
 }
 
+export type ActivitySortKey = "started_at" | "duration_ms" | "app_name" | "device_name";
+
+export interface ActivityQuery {
+  deviceId?: string;
+  range?: Range;
+  category?: string;
+  isIdle?: boolean;
+  sort?: ActivitySortKey;
+  dir?: "asc" | "desc";
+  limit?: number;
+  offset?: number;
+}
+
+export interface ActivityResponse {
+  rows: ActivityEvent[];
+  total: number;
+  totals: { activeMs: number; idleMs: number };
+}
+
 async function fetchJSON<T>(path: string): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`);
   if (!res.ok) throw new Error(`${path} -> HTTP ${res.status}`);
@@ -51,10 +71,18 @@ export const api = {
   overview: (range: "today" | "7d" = "today") => fetchJSON<OverviewData>(`/api/overview?range=${range}`),
   deviceSummary: (id: string, range: "today" | "7d" = "today") =>
     fetchJSON<DeviceDetailSummary>(`/api/devices/${encodeURIComponent(id)}/summary?range=${range}`),
-  activity: (deviceId?: string, limit = 50) =>
-    fetchJSON<ActivityEvent[]>(
-      `/api/activity?limit=${limit}${deviceId ? `&deviceId=${encodeURIComponent(deviceId)}` : ""}`
-    )
+  activity: (query: ActivityQuery = {}) => {
+    const params = new URLSearchParams();
+    if (query.deviceId) params.set("deviceId", query.deviceId);
+    if (query.range) params.set("range", query.range);
+    if (query.category) params.set("category", query.category);
+    if (query.isIdle !== undefined) params.set("isIdle", String(query.isIdle));
+    if (query.sort) params.set("sort", query.sort);
+    if (query.dir) params.set("dir", query.dir);
+    params.set("limit", String(query.limit ?? 50));
+    params.set("offset", String(query.offset ?? 0));
+    return fetchJSON<ActivityResponse>(`/api/activity?${params.toString()}`);
+  }
 };
 
 /**

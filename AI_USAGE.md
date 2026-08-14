@@ -194,6 +194,65 @@ inspection, and repeatable before/after tests, not "looks fine to me."
 I'd rather have that shown here than a claim that everything just worked
 first try, which it didn't.
 
+## Post-submission enhancement 2: Recent Activity filtering, sorting, pagination
+
+Next ask: add filter, sorting, pagination, totals/counts, and an adjustable
+rows-per-page control to the Recent Activity panel.
+
+This one required a real (intentionally announced) breaking change:
+`GET /api/activity` returned a bare array before; showing "N of M" counts
+and totals for the current filter — not just the current page — needs the
+backend to compute those alongside the page of rows, so the response
+became `{ rows, total, totals }`. Claude called this out explicitly before
+making it, found every caller (`DeviceDetail.tsx`'s hourly-chart data and
+one existing backend test asserted the old bare-array shape), and fixed
+both rather than only the one it was actively working on.
+
+Backend implementation: dynamic WHERE clause (deviceId/category/isIdle,
+each optional and combinable), a small whitelist map for the sortable
+columns since SQL `ORDER BY column` can't be a bound parameter — Claude
+added a test that literally tries `?sort=not_a_real_column; DROP TABLE
+devices;--` as the sort value and asserts it's ignored safely rather than
+just trusting the whitelist code by inspection. Total 14 backend tests
+after this change, up from 9 (5 new: response shape, independent+combined
+filters, sort direction, the injection-attempt fallback, and pagination
+with distinct pages).
+
+Frontend: a new `RecentActivity.tsx` component owns all of the filter/
+sort/page state locally (not lifted to `App.tsx` — nothing else needs it),
+polls the backend every 7s with the current filter/sort/page baked into
+the query, and resets to page 1 on any filter or sort change so you don't
+end up looking at an empty "page 4 of 1" after narrowing a filter.
+
+**Verified against the user's own live agent, not synthetic data this
+time.** By this point the user had the actual agent running against their
+own machine (confirmed via `ps`/`lsof` before touching anything — learned
+from the previous round not to assume stray processes are mine to kill).
+Claude tested directly against that live traffic: took a snapshot, clicked
+the "Started" column header, confirmed the sort arrow flipped and row
+order reversed; set the category filter to "productive" via the actual
+select element and confirmed the count line and rows updated together
+("13 events" → "9 events matching filters", all rows showing productive
+apps). Checked the browser console afterward on principle, found two real
+(if minor) issues neither `npm run build` nor a screenshot would have
+caught — a missing favicon causing a 404, and four `<select>` elements
+without accessible labels — and fixed both rather than leaving them as
+"known limitations."
+
+**One near-miss worth being honest about:** right before committing,
+`git status` showed `backend/data/activity.db-shm` and `activity.db-wal`
+staged for commit — SQLite's WAL-mode auxiliary files, actively being
+written by the user's real live agent at that moment. The `.gitignore`
+only excluded `*.db` and `*.db-journal`, not the WAL-mode files that
+`db.pragma("journal_mode = WAL")` in `db.ts` actually produces. Claude
+caught it by reading `git status` output before running `git commit`
+rather than just trusting `git add -A`, unstaged the files immediately,
+and fixed `.gitignore` to exclude the whole `backend/data/` directory
+instead of trying to enumerate SQLite's file extensions one at a time.
+Nothing was actually committed, but it's exactly the kind of mistake that
+would have put a stranger's real desktop activity data in a git history
+forever if that `git status` check had been skipped.
+
 ## Wrap-up
 
 Final state: all 3 required components built, individually verified (Swift

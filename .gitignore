@@ -11,9 +11,9 @@ build/
 .env
 .env.local
 
-# backend sqlite data
-backend/data/*.db
-backend/data/*.db-journal
+# backend sqlite data — the whole dir, including WAL-mode auxiliary files
+# (activity.db-wal, activity.db-shm) which real activity data lands in too
+backend/data/
 
 # Xcode
 agent/**/xcuserdata/

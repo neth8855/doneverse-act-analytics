@@ -13,9 +13,9 @@ interface Props {
 
 export function DeviceDetail({ deviceId, range, onBack }: Props) {
   const { data: summary, error: summaryError } = usePolling(() => api.deviceSummary(deviceId, range), 7000, [deviceId, range]);
-  const { data: activity } = usePolling(() => api.activity(deviceId, 200), 7000, [deviceId]);
+  const { data: activity } = usePolling(() => api.activity({ deviceId, limit: 200 }), 7000, [deviceId]);
 
-  const hourlyBuckets = useMemo(() => bucketByHour(activity ?? []), [activity]);
+  const hourlyBuckets = useMemo(() => bucketByHour(activity?.rows ?? []), [activity]);
   const rangeLabel = range === "today" ? "today" : "last 7 days";
 
   return (

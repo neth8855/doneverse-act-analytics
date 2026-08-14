@@ -196,26 +196,73 @@ export function createApp(db: Database.Database): Express {
   });
 
   // --- GET /api/activity -------------------------------------------------
+  // Supports filtering (deviceId, category, isIdle, range), sorting (a
+  // whitelisted column + direction), and offset/limit pagination. Returns
+  // { rows, total, totals } rather than a bare array so the dashboard's
+  // Recent Activity panel can show "N of M" counts and active/idle totals
+  // for whatever the current filter matches, not just the current page.
+  const ACTIVITY_SORT_COLUMNS: Record<string, string> = {
+    started_at: "e.started_at",
+    duration_ms: "e.duration_ms",
+    app_name: "e.app_name",
+    device_name: "d.name"
+  };
+
   app.get("/api/activity", (req: Request, res: Response) => {
     const since = rangeSinceMs(req.query.range);
-    const limit = Math.min(Number(req.query.limit) || 50, 200);
-    const deviceId = typeof req.query.deviceId === "string" ? req.query.deviceId : null;
+    const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 200);
+    const offset = Math.max(Number(req.query.offset) || 0, 0);
+    const deviceId = typeof req.query.deviceId === "string" && req.query.deviceId.length > 0 ? req.query.deviceId : null;
+    const category = typeof req.query.category === "string" && VALID_CATEGORIES.has(req.query.category) ? req.query.category : null;
+    const isIdle = req.query.isIdle === "true" ? 1 : req.query.isIdle === "false" ? 0 : null;
 
-    const rows = deviceId
-      ? db.prepare(`
-          SELECT e.*, d.name as deviceName FROM activity_events e
-          JOIN devices d ON d.id = e.device_id
-          WHERE e.device_id = ? AND e.started_at >= ?
-          ORDER BY e.started_at DESC LIMIT ?
-        `).all(deviceId, since, limit)
-      : db.prepare(`
-          SELECT e.*, d.name as deviceName FROM activity_events e
-          JOIN devices d ON d.id = e.device_id
-          WHERE e.started_at >= ?
-          ORDER BY e.started_at DESC LIMIT ?
-        `).all(since, limit);
+    const sortKey = typeof req.query.sort === "string" && ACTIVITY_SORT_COLUMNS[req.query.sort] ? req.query.sort : "started_at";
+    const sortColumn = ACTIVITY_SORT_COLUMNS[sortKey];
+    const dir = req.query.dir === "asc" ? "ASC" : "DESC";
 
-    res.json(rows);
+    const conditions: string[] = ["e.started_at >= ?"];
+    const params: (string | number)[] = [since];
+    if (deviceId) {
+      conditions.push("e.device_id = ?");
+      params.push(deviceId);
+    }
+    if (category) {
+      conditions.push("e.category = ?");
+      params.push(category);
+    }
+    if (isIdle !== null) {
+      conditions.push("e.is_idle = ?");
+      params.push(isIdle);
+    }
+    const whereClause = conditions.join(" AND ");
+
+    // sortColumn/dir come only from the fixed whitelists above (never
+    // interpolated from raw user input), so this is safe despite not being
+    // a bound parameter — ORDER BY column/direction can't be parameterized.
+    const rows = db.prepare(`
+      SELECT e.*, d.name as deviceName FROM activity_events e
+      JOIN devices d ON d.id = e.device_id
+      WHERE ${whereClause}
+      ORDER BY ${sortColumn} ${dir}
+      LIMIT ? OFFSET ?
+    `).all(...params, limit, offset);
+
+    const { total } = db.prepare(`
+      SELECT COUNT(*) as total FROM activity_events e
+      JOIN devices d ON d.id = e.device_id
+      WHERE ${whereClause}
+    `).get(...params) as { total: number };
+
+    const totals = db.prepare(`
+      SELECT
+        COALESCE(SUM(CASE WHEN e.is_idle = 0 THEN e.duration_ms ELSE 0 END), 0) as activeMs,
+        COALESCE(SUM(CASE WHEN e.is_idle = 1 THEN e.duration_ms ELSE 0 END), 0) as idleMs
+      FROM activity_events e
+      JOIN devices d ON d.id = e.device_id
+      WHERE ${whereClause}
+    `).get(...params);
+
+    res.json({ rows, total, totals });
   });
 
   // --- GET /api/overview --------------------------------------------------

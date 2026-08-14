@@ -1,6 +1,7 @@
 import { api, usePolling, formatDuration, formatRelativeTime } from "./api";
 import { TopAppsBarChart } from "./charts/TopAppsBarChart";
 import { CategoryPieChart } from "./charts/CategoryPieChart";
+import { RecentActivity } from "./RecentActivity";
 import type { Range } from "./RangeToggle";
 
 interface Props {
@@ -11,7 +12,6 @@ interface Props {
 export function Overview({ range, onSelectDevice }: Props) {
   const { data: overview, error: overviewError } = usePolling(() => api.overview(range), 7000, [range]);
   const { data: devices, error: devicesError } = usePolling(() => api.devices(), 7000);
-  const { data: activity } = usePolling(() => api.activity(undefined, 15), 7000);
 
   const rangeLabel = range === "today" ? "today" : "last 7 days";
 
@@ -81,22 +81,7 @@ export function Overview({ range, onSelectDevice }: Props) {
         </section>
       </div>
 
-      <section>
-        <h2>Recent activity</h2>
-        {!activity || activity.length === 0 ? (
-          <p className="muted">No activity recorded yet.</p>
-        ) : (
-          <ul className="activity-list">
-            {activity.map(e => (
-              <li key={e.id}>
-                <strong>{e.deviceName}</strong> — {e.app_name}
-                {e.is_idle ? " (idle)" : ""}
-                <div className="muted small">{formatRelativeTime(e.started_at)} · {formatDuration(e.duration_ms)}</div>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
+      <RecentActivity range={range} devices={devices ?? []} />
     </div>
   );
 }

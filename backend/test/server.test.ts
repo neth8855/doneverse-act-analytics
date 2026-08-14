@@ -91,7 +91,104 @@ describe("POST /api/events", () => {
     expect(res.status).toBe(201);
 
     const activity = await request(app).get("/api/activity");
-    expect(activity.body[0].category).toBe("uncategorized");
+    expect(activity.body.rows[0].category).toBe("uncategorized");
+  });
+});
+
+describe("GET /api/activity", () => {
+  async function seedMixedActivity(app: ReturnType<typeof freshApp>) {
+    const now = Date.now();
+    await request(app)
+      .post("/api/events")
+      .set("X-API-Key", "test-key")
+      .send({
+        deviceId: "d1",
+        deviceName: "Device One",
+        events: [
+          { appName: "VS Code", appBundleId: "com.vscode", category: "productive", isIdle: false, startedAt: now - 50_000, endedAt: now - 40_000 },
+          { appName: "Netflix", appBundleId: "com.netflix", category: "distracting", isIdle: false, startedAt: now - 40_000, endedAt: now - 20_000 },
+          { appName: "Away", appBundleId: "idle", category: "uncategorized", isIdle: true, startedAt: now - 20_000, endedAt: now - 10_000 }
+        ]
+      });
+    await request(app)
+      .post("/api/events")
+      .set("X-API-Key", "test-key")
+      .send({
+        deviceId: "d2",
+        deviceName: "Device Two",
+        events: [{ appName: "Slack", appBundleId: "com.slack", category: "neutral", isIdle: false, startedAt: now - 10_000, endedAt: now }]
+      });
+    return now;
+  }
+
+  it("returns rows, total, and totals — not a bare array", async () => {
+    const app = freshApp();
+    await seedMixedActivity(app);
+    const res = await request(app).get("/api/activity");
+    expect(res.status).toBe(200);
+    expect(Array.isArray(res.body.rows)).toBe(true);
+    expect(res.body.total).toBe(4);
+    expect(res.body.totals).toHaveProperty("activeMs");
+    expect(res.body.totals).toHaveProperty("idleMs");
+  });
+
+  it("filters by deviceId, category, and isIdle independently", async () => {
+    const app = freshApp();
+    await seedMixedActivity(app);
+
+    const byDevice = await request(app).get("/api/activity?deviceId=d2");
+    expect(byDevice.body.total).toBe(1);
+    expect(byDevice.body.rows[0].app_name).toBe("Slack");
+
+    const byCategory = await request(app).get("/api/activity?category=distracting");
+    expect(byCategory.body.total).toBe(1);
+    expect(byCategory.body.rows[0].app_name).toBe("Netflix");
+
+    const byIdle = await request(app).get("/api/activity?isIdle=true");
+    expect(byIdle.body.total).toBe(1);
+    expect(byIdle.body.rows[0].app_name).toBe("Away");
+
+    const combined = await request(app).get("/api/activity?deviceId=d1&category=productive");
+    expect(combined.body.total).toBe(1);
+    expect(combined.body.rows[0].app_name).toBe("VS Code");
+  });
+
+  it("sorts by duration_ms ascending when asked, defaults to started_at descending otherwise", async () => {
+    const app = freshApp();
+    await seedMixedActivity(app);
+
+    const defaultOrder = await request(app).get("/api/activity");
+    const defaultTimes = defaultOrder.body.rows.map((r: { started_at: number }) => r.started_at);
+    expect([...defaultTimes].sort((a, b) => b - a)).toEqual(defaultTimes);
+
+    const byDuration = await request(app).get("/api/activity?sort=duration_ms&dir=asc");
+    const durations = byDuration.body.rows.map((r: { duration_ms: number }) => r.duration_ms);
+    expect([...durations].sort((a, b) => a - b)).toEqual(durations);
+  });
+
+  it("rejects an unknown sort column by falling back to started_at rather than erroring", async () => {
+    const app = freshApp();
+    await seedMixedActivity(app);
+    const res = await request(app).get("/api/activity?sort=not_a_real_column; DROP TABLE devices;--");
+    expect(res.status).toBe(200);
+    expect(res.body.total).toBe(4);
+  });
+
+  it("paginates with limit/offset while total reflects the full filtered count", async () => {
+    const app = freshApp();
+    await seedMixedActivity(app);
+
+    const page1 = await request(app).get("/api/activity?limit=2&offset=0");
+    expect(page1.body.rows).toHaveLength(2);
+    expect(page1.body.total).toBe(4);
+
+    const page2 = await request(app).get("/api/activity?limit=2&offset=2");
+    expect(page2.body.rows).toHaveLength(2);
+    expect(page2.body.total).toBe(4);
+
+    const page1Ids = page1.body.rows.map((r: { id: number }) => r.id);
+    const page2Ids = page2.body.rows.map((r: { id: number }) => r.id);
+    expect(page1Ids.some((id: number) => page2Ids.includes(id))).toBe(false);
   });
 });
 

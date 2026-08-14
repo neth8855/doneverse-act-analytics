@@ -119,11 +119,14 @@ need. `usePolling` in `dashboard/src/api.ts` is ~15 lines.
   the write path, partial-batch validation (one malformed event doesn't drop
   the rest of the batch), 8 passing tests (`npm test` in `backend/`).
 - **Dashboard**: Overview (device list, active/idle totals, org-wide top
-  apps bar chart, org-wide category donut chart, recent activity) and
-  Device Detail (per-device totals, hourly active/idle stacked chart, top
-  apps bar chart, category donut chart), both polling live. Shared header
-  with branding + a Today/7-days range toggle wired to the backend's
-  existing `?range=` param.
+  apps bar chart, org-wide category donut chart) and Device Detail
+  (per-device totals, hourly active/idle stacked chart, top apps bar
+  chart, category donut chart), both polling live. Shared header with
+  branding + a Today/7-days range toggle wired to the backend's `?range=`
+  param. Recent Activity panel: filter by device/category/active-idle,
+  sort by any column (click header), adjustable page size (10-100),
+  pagination, and a live count + active/idle totals line for whatever the
+  current filter matches.
 - **Verified end-to-end**: the actual compiled agent binary running against
   the actual backend, not mocked — see `AI_USAGE.md` for a real bug this
   caught (heartbeat wasn't independent of session-closing) and how it was
